@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from ai_retail_loss_prevention.detection.tracking import BoundingBox, TrackedObject, TrackingResult
+from ai_retail_loss_prevention.events import EventSignal
+from ai_retail_loss_prevention.pipeline import (
+    PipelineConfig,
+    UnsupportedVideoFormatError,
+    VideoProcessingError,
+    VideoProcessingPipeline,
+)
+
+
+class FakeCapture:
+    def __init__(self, _path: str) -> None:
+        self.frames = [np.zeros((24, 32, 3), dtype=np.uint8) for _ in range(3)]
+        self.index = 0
+        self.released = False
+
+    def isOpened(self) -> bool:
+        return True
+
+    def get(self, prop: int) -> float:
+        return {5: 10.0, 3: 32.0, 4: 24.0}.get(prop, 0.0)
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        if self.index >= len(self.frames):
+            return False, None
+        frame = self.frames[self.index]
+        self.index += 1
+        return True, frame
+
+    def release(self) -> None:
+        self.released = True
+
+
+class FakeWriter:
+    def __init__(self, *_args: object) -> None:
+        self.frames: list[np.ndarray] = []
+        self.released = False
+
+    def isOpened(self) -> bool:
+        return True
+
+    def write(self, frame: np.ndarray) -> None:
+        self.frames.append(frame.copy())
+
+    def release(self) -> None:
+        self.released = True
+
+
+class FakeDetector:
+    def __init__(self) -> None:
+        self.calls: list[int] = []
+        self.tracker = SimpleNamespace(reset=lambda: None)
+
+    def detect_frame(self, _frame: np.ndarray, frame_index: int = 0) -> TrackingResult:
+        self.calls.append(frame_index)
+        tracked = TrackedObject(0, "person", 0.95, BoundingBox(2, 2, 12, 20), 5)
+        return TrackingResult(frame_index, (tracked,))
+
+
+def make_video_file(path: Path) -> Path:
+    path.write_bytes(b"mock video")
+    return path
+
+
+def test_pipeline_writes_video_csv_and_samples_by_stride(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import ai_retail_loss_prevention.pipeline as module
+
+    capture = FakeCapture("input.mp4")
+    writer = FakeWriter()
+    monkeypatch.setattr(module.cv2, "VideoCapture", lambda _path: capture)
+    monkeypatch.setattr(module.cv2, "VideoWriter", lambda *args: writer)
+    monkeypatch.setattr(module.cv2, "VideoWriter_fourcc", lambda *_args: 0)
+
+    signal = EventSignal(
+        "person_object_proximity", 0.0, 0.0, (5, 9),
+        "Observable proximity; human review required.", 20.0,
+    )
+
+    class FakeAnalyzer:
+        fps = 1.0
+
+        def reset(self) -> None:
+            pass
+
+        def process(self, _result: TrackingResult) -> tuple[EventSignal, ...]:
+            return (signal,)
+
+    detector = FakeDetector()
+    source = make_video_file(tmp_path / "input.mp4")
+    video_path = tmp_path / "out.mp4"
+    csv_path = tmp_path / "events.csv"
+    pipeline = VideoProcessingPipeline(
+        detector=detector,
+        event_analyzer=FakeAnalyzer(),  # type: ignore[arg-type]
+        config=PipelineConfig(frame_stride=2),
+    )
+
+    summary = pipeline.process_video(source, video_path, csv_path)
+
+    assert summary.frames_written == 3
+    assert summary.inference_frames == 2
+    assert summary.event_count == 2
+    assert detector.calls == [0, 2]
+    assert len(writer.frames) == 3
+    assert capture.released and writer.released
+    with csv_path.open(encoding="utf-8
