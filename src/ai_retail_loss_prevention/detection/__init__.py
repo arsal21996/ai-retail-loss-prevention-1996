@@ -7,6 +7,8 @@ from .tracking import (
     TrackedObject,
     TrackingResult,
 )
+
+# Backward-compatible exports for the existing detector module.
 from .video_detector import (
     FrameDetections,
     ObjectDetection,

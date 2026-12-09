@@ -1,8 +1,8 @@
 """Neutral, explainable event signals from tracked objects.
 
-Rules in this module describe observable spatial relationships only. Proximity
-or sustained proximity is not evidence of theft, suspicious intent, or any
-other conclusion about a person. Events are signals for human review.
+Rules describe observable spatial relationships only. Proximity is not evidence
+of theft, suspicious intent, or any conclusion about a person. Events require
+human review.
 """
 
 from __future__ import annotations
@@ -10,18 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import hypot
 
-from .tracking import TrackingResult, TrackedObject
+from .tracking import TrackedObject, TrackingResult
 
 
 @dataclass(frozen=True, slots=True)
 class EventRule:
-    """Configurable class-pair proximity rule.
-
-    ``max_distance_pixels`` measures the distance between bounding-box centers.
-    ``min_duration_seconds`` is the continuous observed duration required
-    before emitting the signal. Set it to zero for an immediate proximity
-    signal. ``event_type`` should use a neutral, observable name.
-    """
+    """Configurable class-pair proximity rule."""
 
     source_class: str = "person"
     target_class: str | None = None
@@ -44,7 +38,7 @@ class EventRule:
 
 @dataclass(frozen=True, slots=True)
 class EventSignal:
-    """One neutral event signal on the video's timeline."""
+    """One neutral event signal on the video timeline."""
 
     event_type: str
     timestamp_seconds: float
@@ -57,7 +51,6 @@ class EventSignal:
 @dataclass(slots=True)
 class _Interaction:
     start_timestamp_seconds: float
-    last_frame_index: int
     emitted: bool = False
 
 
@@ -73,17 +66,19 @@ def _distance(first: TrackedObject, second: TrackedObject) -> float:
 
 
 class EventAnalyzer:
-    """Evaluate class-pair proximity rules across ordered tracking results.
+    """Analyze tracked class pairs using configurable observable rules.
 
-    Frame timestamps are video-relative seconds, calculated as
-    ``frame_index / fps``. A pair must be observed within the configured
-    distance on each processed frame to count as continuous; if either track is
-    absent or the pair separates, its interaction state is cleared. Each rule
-    emits at most one signal per continuous interaction. Call ``reset`` before
-    analyzing another video.
+    Timestamps are video-relative: ``frame_index / fps``. A pair is continuous
+    only while it remains within distance and both track IDs are present.
+    Missing tracks or separation clear the interaction state. Each continuous
+    interaction emits at most one signal per rule.
     """
 
-    def __init__(self, fps: float, rules: tuple[EventRule, ...] | list[EventRule]) -> None:
+    def __init__(
+        self,
+        fps: float,
+        rules: tuple[EventRule, ...] | list[EventRule],
+    ) -> None:
         if fps <= 0:
             raise ValueError("fps must be greater than zero")
         if not rules:
@@ -94,12 +89,12 @@ class EventAnalyzer:
         self._last_frame_index = -1
 
     def reset(self) -> None:
-        """Clear interaction state before analyzing a different video."""
+        """Clear interaction state before analyzing another video."""
         self._active.clear()
         self._last_frame_index = -1
 
     def process(self, frame: TrackingResult) -> tuple[EventSignal, ...]:
-        """Analyze one frame and return newly threshold-qualified signals."""
+        """Analyze one tracked frame and return newly qualified signals."""
         if frame.frame_index < 0:
             raise ValueError("frame_index cannot be negative")
         if frame.frame_index <= self._last_frame_index:
@@ -107,27 +102,33 @@ class EventAnalyzer:
 
         now = frame.frame_index / self.fps
         identified = [obj for obj in frame.objects if obj.track_id is not None]
-        observed: dict[tuple[int, int, int], tuple[TrackedObject, TrackedObject, float]] = {}
+        observed: dict[
+            tuple[int, int, int],
+            tuple[TrackedObject, TrackedObject, float],
+        ] = {}
 
         for rule_index, rule in enumerate(self.rules):
             sources = [obj for obj in identified if obj.class_name == rule.source_class]
             targets = [
-                obj for obj in identified
+                obj
+                for obj in identified
                 if obj.class_name != rule.source_class
                 and (rule.target_class is None or obj.class_name == rule.target_class)
             ]
+
             for source in sources:
                 for target in targets:
                     source_id = source.track_id
                     target_id = target.track_id
-                    # IDs are checked above, but keep the narrowing explicit for type checkers.
                     if source_id is None or target_id is None or source_id == target_id:
                         continue
+
                     distance = _distance(source, target)
                     if distance <= rule.max_distance_pixels:
-                        observed[(rule_index, source_id, target_id)] = (source, target, distance)
+                        key = (rule_index, source_id, target_id)
+                        observed[key] = (source, target, distance)
 
-        # Any pair not present in this frame has left the continuous interaction.
+        # Separation or missing tracks end continuous interaction states.
         for key in tuple(self._active):
             if key not in observed:
                 del self._active[key]
@@ -137,13 +138,12 @@ class EventAnalyzer:
             rule_index, source_id, target_id = key
             interaction = self._active.get(key)
             if interaction is None:
-                interaction = _Interaction(now, frame.frame_index)
+                interaction = _Interaction(start_timestamp_seconds=now)
                 self._active[key] = interaction
-            else:
-                interaction.last_frame_index = frame.frame_index
 
             rule = self.rules[rule_index]
             duration = now - interaction.start_timestamp_seconds
+
             if not interaction.emitted and duration >= rule.min_duration_seconds:
                 signals.append(
                     EventSignal(
