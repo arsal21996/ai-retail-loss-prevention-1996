@@ -1,5 +1,6 @@
 """Video object detection and tracking for human-reviewed workflows."""
 
+from .events import EventAnalyzer, EventRule, EventSignal
 from .tracking import (
     BoundingBox,
     ByteTrackTracker,
@@ -16,6 +17,9 @@ from .video_detector import (
 __all__ = [
     "BoundingBox",
     "ByteTrackTracker",
+    "EventAnalyzer",
+    "EventRule",
+    "EventSignal",
     "FrameDetections",
     "ObjectDetection",
     "TrackedObject",
